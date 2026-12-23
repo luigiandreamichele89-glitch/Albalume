@@ -1,0 +1,103 @@
+name: Albalume Launch 2027
+
+on:
+  schedule:
+    - cron: '1 23 31 12 *'
+    - cron: '16 23 31 12 *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: albalume-launch
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Verify repository contents
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REPOSITORY" = \
+            "luigiandreamichele89-glitch/Albalume"
+
+          branches=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/branches" --jq '.[].name')
+
+          test "$branches" = "main"
+
+          tags=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
+
+          test -z "$tags"
+
+          releases=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/releases" --jq '.[].id')
+
+          test -z "$releases"
+
+          trees=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/commits?sha=main" \
+            --jq '.[].commit.tree.sha')
+
+          test -n "$trees"
+
+          for tree in $trees; do
+            gh api "repos/$GITHUB_REPOSITORY/git/trees/$tree?recursive=1" |
+            jq -e '
+              .truncated == false and
+              all(.tree[];
+                (.type == "tree" and
+                  (.path == ".github" or
+                   .path == ".github/workflows"))
+                or
+                (.type == "blob" and .mode == "100644" and
+                  (.path == "README.md" or
+                   .path == "RELEASE_NOTES.md" or
+                   .path == ".github/workflows/launch.yml"))
+              )
+            ' > /dev/null
+          done
+
+          echo "Repository contents verified."
+
+      - name: Publish project
+        env:
+          GH_TOKEN: ${{ secrets.ALBALUME_LAUNCH_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          test -n "$GH_TOKEN"
+
+          private=$(gh api "repos/$GITHUB_REPOSITORY" \
+            --jq '.private')
+
+          if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then
+            echo "Manual test successful. No changes made."
+            exit 0
+          fi
+
+          if [ "$(TZ=Europe/Rome date +%F)" != "2027-01-01" ]; then
+            echo "Outside launch date. No changes made."
+            exit 0
+          fi
+
+          if [ "$private" = "false" ]; then
+            echo "Repository already public."
+            exit 0
+          fi
+
+          test "$private" = "true"
+
+          result=$(gh api --method PATCH \
+            "repos/$GITHUB_REPOSITORY" \
+            -F private=false --jq '.private')
+
+          test "$result" = "false"
+
+          echo "ALBALUME PROJECT IS NOW PUBLIC"
